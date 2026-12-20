@@ -1,0 +1,143 @@
+name: Build Qt 5.15.19 Static (MSVC)
+
+on:
+  push:
+    branches:
+      - build/qt-5.15.19-static
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qt-5.15.19-static-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Windows x86 static SDK
+    runs-on: windows-2025
+    timeout-minutes: 360
+
+    env:
+      QT_SOURCE_TAG: v5.15.19-lts-lgpl
+      QT_INSTALL_DIR: ${{ runner.temp }}\Qt-5.15.19-msvc-static
+      QT_MODULES: qtbase qtdeclarative qtsvg qttools qttranslations qtquickcontrols qtquickcontrols2 qtgraphicaleffects
+
+    steps:
+      - name: Checkout Qt supermodule
+        uses: actions/checkout@v4
+        with:
+          ref: v5.15.19-lts-lgpl
+          submodules: false
+          fetch-depth: 1
+
+      - name: Show runner and compiler environment
+        shell: pwsh
+        run: |
+          Write-Host "Runner: $env:RUNNER_OS / $env:RUNNER_ARCH"
+          Write-Host "Qt source tag: $env:QT_SOURCE_TAG"
+          Write-Host "Available disk space:"
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (!(Test-Path $vswhere)) {
+            throw "vswhere.exe was not found."
+          }
+
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vsPath) {
+            throw "A Visual Studio installation with x86/x64 C++ tools was not found."
+          }
+
+          Write-Host "Visual Studio: $vsPath"
+          $devCmd = Join-Path $vsPath "Common7\Tools\VsDevCmd.bat"
+          if (!(Test-Path $devCmd)) {
+            throw "VsDevCmd.bat was not found: $devCmd"
+          }
+
+          "QT_VSDEVCMD=$devCmd" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Fix fork-relative Qt submodule URLs
+        shell: pwsh
+        run: |
+          $content = Get-Content .gitmodules -Raw
+          $content = [regex]::Replace(
+            $content,
+            '(?m)^(\s*url\s*=\s*)\.\./([^\r\n]+)$',
+            '$1https://github.com/qt/$2'
+          )
+
+          if ($content -match '(?m)^\s*url\s*=\s*\.\./') {
+            throw "Some relative submodule URLs were not rewritten."
+          }
+
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) ".gitmodules"),
+            $content,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+          git submodule sync
+
+      - name: Initialize required Qt modules
+        shell: pwsh
+        run: |
+          $modules = $env:QT_MODULES -split '\s+'
+          git submodule update --init --depth 1 $modules
+          if ($LASTEXITCODE -ne 0) {
+            throw "Qt submodule initialization failed."
+          }
+
+      - name: Configure and build Qt
+        shell: cmd
+        run: |
+          call "%QT_VSDEVCMD%" -arch=x86 -host_arch=x64
+          if errorlevel 1 exit /b %errorlevel%
+
+          echo ===== MSVC compiler =====
+          where cl
+          cl
+          if errorlevel 1 exit /b %errorlevel%
+
+          echo ===== Perl =====
+          where perl
+          perl -v
+          if errorlevel 1 exit /b %errorlevel%
+
+          echo ===== Configure Qt =====
+          configure.bat -release -opensource -confirm-license -static -static-runtime -platform win32-msvc -prefix "%QT_INSTALL_DIR%" -nomake examples -nomake tests -opengl desktop -no-openssl -mp
+          if errorlevel 1 exit /b %errorlevel%
+
+          echo ===== Build and install Qt =====
+          nmake
+          if errorlevel 1 exit /b %errorlevel%
+
+          nmake install
+          if errorlevel 1 exit /b %errorlevel%
+
+      - name: Record SDK build information
+        shell: pwsh
+        run: |
+          $info = @"
+          Qt source: $env:QT_SOURCE_TAG
+          Target: Windows x86
+          Configuration: Static Release
+          Compiler: MSVC selected by the windows-2025 runner image
+          Runtime: Static MSVC runtime (/MT)
+          Modules: $env:QT_MODULES
+          "@
+
+          $info | Set-Content (Join-Path $env:QT_INSTALL_DIR "BUILD-INFO.txt") -Encoding utf8
+          if (!(Test-Path (Join-Path $env:QT_INSTALL_DIR "bin\qmake.exe"))) {
+            throw "qmake.exe is missing from the installed SDK."
+          }
+
+      - name: Upload Qt static SDK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Qt-5.15.19-Windows-x86-MSVC-Static
+          path: ${{ runner.temp }}\Qt-5.15.19-msvc-static
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 14
