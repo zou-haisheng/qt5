@@ -1,0 +1,145 @@
+
+name: Qt 6.12.1 - Windows x64
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - build/qt-6.12.1
+    paths:
+      - ".github/workflows/qt-windows-x64.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qt-6.12.1-windows-x64-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  QT_VERSION: "6.12.1"
+  QT_BUILD_SUBMODULES: >-
+    qt3d;qt5compat;qtactiveqt;qtbase;qtcanvaspainter;qtcharts;qtcoap;qtconnectivity;qtdatavis3d;qtdeclarative;qtdoc;qtgraphs;qtgrpc;qtimageformats;qtlanguageserver;qtlottie;qtmqtt;qtmultimedia;qtnetworkauth;qtopcua;qtpositioning;qtquick3d;qtquicktimeline;qtremoteobjects;qtscxml;qtsensors;qtserialbus;qtserialport;qtshadertools;qtspeech;qtsvg;qttasktree;qttools;qttranslations;qtvirtualkeyboard;qtwebchannel;qtwebsockets;qtwebview
+
+jobs:
+  build:
+    name: ${{ matrix.kind }} - Windows x64
+    runs-on: windows-2025-vs2026
+
+    strategy:
+      fail-fast: false
+      matrix:
+        kind:
+          - dynamic
+          - static
+
+    steps:
+      - name: Checkout Qt supermodule
+        uses: actions/checkout@v4
+        with:
+          ref: build/qt-6.12.1
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up MSVC 2026 x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Verify build tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cmake --version
+          ninja --version
+          cl
+
+      - name: Configure Qt
+        shell: pwsh
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $buildDir = Join-Path $env:RUNNER_TEMP "qt-build-${{ matrix.kind }}"
+          $installDir = Join-Path $env:RUNNER_TEMP "qt-install-${{ matrix.kind }}"
+
+          New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+
+          Set-Location $buildDir
+
+          $configureArgs = @(
+            "-release",
+            "-opensource",
+            "-confirm-license",
+            "-nomake", "examples",
+            "-nomake", "tests",
+            "-prefix", $installDir,
+            "-DQT_BUILD_TESTS=OFF",
+            "-DQT_BUILD_EXAMPLES=OFF"
+          )
+
+          if ("${{ matrix.kind }}" -eq "static") {
+            $configureArgs += "-static"
+          }
+
+          & "$env:GITHUB_WORKSPACE\configure.bat" @configureArgs
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Qt configure failed: $LASTEXITCODE"
+          }
+
+      - name: Build Qt modules
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $buildDir = Join-Path $env:RUNNER_TEMP "qt-build-${{ matrix.kind }}"
+          Set-Location $buildDir
+
+          cmake --build . --parallel $env:NUMBER_OF_PROCESSORS
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Qt build failed: $LASTEXITCODE"
+          }
+
+      - name: Install Qt SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $buildDir = Join-Path $env:RUNNER_TEMP "qt-build-${{ matrix.kind }}"
+          Set-Location $buildDir
+
+          cmake --install .
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Qt installation failed: $LASTEXITCODE"
+          }
+
+      - name: Generate build information
+        shell: pwsh
+        run: |
+          $installDir = Join-Path $env:RUNNER_TEMP "qt-install-${{ matrix.kind }}"
+
+          @(
+            "Qt version: $env:QT_VERSION"
+            "Architecture: Windows x64"
+            "Compiler: MSVC 2026"
+            "Linkage: ${{ matrix.kind }}"
+            "Modules: $env:QT_BUILD_SUBMODULES"
+          ) | Set-Content (Join-Path $installDir "BUILD-INFO.txt")
+
+          if (-not (Test-Path (Join-Path $installDir "lib"))) {
+            throw "Qt SDK installation is incomplete: lib directory missing."
+          }
+
+      - name: Upload SDK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Qt-${{ env.QT_VERSION }}-Windows-x64-${{ matrix.kind }}
+          path: ${{ runner.temp }}/qt-install-${{ matrix.kind }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
