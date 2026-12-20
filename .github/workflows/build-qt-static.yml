@@ -21,7 +21,6 @@ jobs:
 
     env:
       QT_SOURCE_TAG: v5.15.19-lts-lgpl
-      QT_INSTALL_DIR: ${{ runner.temp }}\Qt-5.15.19-msvc-static
       QT_MODULES: qtbase qtdeclarative qtsvg qttools qttranslations qtquickcontrols qtquickcontrols2 qtgraphicaleffects
 
     steps:
@@ -31,6 +30,13 @@ jobs:
           ref: v5.15.19-lts-lgpl
           submodules: false
           fetch-depth: 1
+
+      - name: Set Qt install directory
+        shell: pwsh
+        run: |
+          $installDir = Join-Path $env:RUNNER_TEMP "Qt-5.15.19-msvc-static"
+          "QT_INSTALL_DIR=$installDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Qt install directory: $installDir"
 
       - name: Show runner and compiler environment
         shell: pwsh
