@@ -5,9 +5,15 @@ on:
     branches:
       - build/qt-5.15.19-static
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: "SDK release version (for example, 1.0.0)"
+        required: true
+        default: "1.0.0"
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: qt-5.15.19-static-${{ github.ref }}
@@ -164,3 +170,35 @@ jobs:
           if-no-files-found: error
           compression-level: 6
           retention-days: 14
+
+      - name: Package SDK for GitHub Release
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/build/qt-5.15.19-static'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+([.-][0-9A-Za-z.-]+)?$') {
+            throw "Invalid release version '$env:RELEASE_VERSION'. Use a version such as 1.0.0."
+          }
+
+          $zipPath = Join-Path $env:RUNNER_TEMP "Qt-5.15.19-Windows-x86-MSVC-Static-$env:RELEASE_VERSION.zip"
+          Compress-Archive -Path (Join-Path $env:QT_INSTALL_DIR '*') -DestinationPath $zipPath -CompressionLevel Optimal
+          if (!(Test-Path $zipPath)) {
+            throw "SDK ZIP package was not created."
+          }
+
+          "QT_RELEASE_ZIP=$zipPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Release package: $zipPath"
+          Write-Host "Package size: $((Get-Item $zipPath).Length) bytes"
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/build/qt-5.15.19-static'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: qt-5.15.19-msvc-x86-static-v${{ inputs.release_version }}
+          name: Qt 5.15.19 MSVC x86 Static SDK v${{ inputs.release_version }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          make_latest: true
+          files: ${{ runner.temp }}\Qt-5.15.19-Windows-x86-MSVC-Static-${{ inputs.release_version }}.zip
+          fail_on_unmatched_files: true
