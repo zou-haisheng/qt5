@@ -67,24 +67,39 @@ jobs:
       - name: Fix fork-relative Qt submodule URLs
         shell: pwsh
         run: |
-          $content = Get-Content .gitmodules -Raw
-          $content = [regex]::Replace(
-            $content,
-            '(?m)^(\s*url\s*=\s*)\.\./([^\r\n]+)$',
-            '$1https://github.com/qt/$2'
-          )
-
-          if ($content -match '(?m)^\s*url\s*=\s*\.\./') {
-            throw "Some relative submodule URLs were not rewritten."
+          $entries = @(git config -f .gitmodules --get-regexp '^submodule\..*\.url$')
+          if ($LASTEXITCODE -ne 0 -or $entries.Count -eq 0) {
+            throw "Could not read submodule URLs from .gitmodules."
           }
 
-          [System.IO.File]::WriteAllText(
-            (Join-Path (Get-Location) ".gitmodules"),
-            $content,
-            [System.Text.UTF8Encoding]::new($false)
-          )
+          foreach ($entry in $entries) {
+            $parts = $entry -split '\s+', 2
+            $key = $parts[0]
+            $url = $parts[1]
+
+            if ($url -match '^\.\./([^/]+?)(?:\.git)?$') {
+              $repo = $Matches[1]
+              $newUrl = "https://github.com/qt/$repo.git"
+              Write-Host "$key : $url -> $newUrl"
+              git config -f .gitmodules $key $newUrl
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to update submodule URL: $key"
+              }
+            }
+          }
+
+          $remaining = @(git config -f .gitmodules --get-regexp '^submodule\..*\.url$' |
+            Where-Object { ($_ -split '\s+', 2)[1] -match '^\.\./' })
+
+          if ($remaining.Count -gt 0) {
+            $remaining | ForEach-Object { Write-Error $_ }
+            throw "Some relative submodule URLs remain."
+          }
 
           git submodule sync
+          if ($LASTEXITCODE -ne 0) {
+            throw "git submodule sync failed."
+          }
 
       - name: Initialize required Qt modules
         shell: pwsh
